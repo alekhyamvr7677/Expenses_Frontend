@@ -436,6 +436,7 @@ function Overview({ onNavigate, onAddTransaction }: OverviewProps) {
 
             <h1>Welcome back! 👋</h1>
 
+
             <p>
               Take control of your finances. Manage your accounts,
               track every transaction, and make smarter financial
