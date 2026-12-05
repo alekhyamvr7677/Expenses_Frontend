@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Wallet,
   Plus,
@@ -14,6 +14,7 @@ import {
 
 import AccountCard from "../components/AccountCard";
 import AddAccountModal from "../components/AddAccountModal";
+import { getTransactions } from "../services/transactionService";
 
 import { useAccounts } from "../hooks/useAccounts";
 
@@ -21,6 +22,7 @@ import type {
   Account,
   CreateAccountPayload,
 } from "../types/account.types";
+import type { Transaction } from "../types/transaction.types";
 
 interface OverviewProps {
   onNavigate: (page: string) => void;
@@ -48,6 +50,58 @@ function Overview({ onNavigate, onAddTransaction }: OverviewProps) {
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [saving, setSaving] = useState(false);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [transactionsLoading, setTransactionsLoading] = useState(true);
+
+  useEffect(() => {
+    const loadTransactions = async () => {
+      try {
+        setTransactionsLoading(true);
+        const response = await getTransactions();
+        setTransactions(Array.isArray(response) ? response : []);
+      } catch (err) {
+        console.error("Overview transaction loading error:", err);
+        setTransactions([]);
+      } finally {
+        setTransactionsLoading(false);
+      }
+    };
+
+    loadTransactions();
+  }, []);
+
+  // Summary cards show income and expenses for the current month.
+  const { totalIncome, totalExpense } = useMemo(() => {
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+
+    return transactions.reduce(
+      (totals, transaction) => {
+        const rawDate = transaction.transactionDate || transaction.createdAt;
+        const transactionDate = rawDate ? new Date(rawDate) : null;
+
+        if (
+          !transactionDate ||
+          Number.isNaN(transactionDate.getTime()) ||
+          transactionDate < monthStart ||
+          transactionDate >= monthEnd
+        ) {
+          return totals;
+        }
+
+        const amount = Number(transaction.amount || 0);
+        if (transaction.transactionType === "INCOME") {
+          totals.totalIncome += amount;
+        } else if (transaction.transactionType === "EXPENSE") {
+          totals.totalExpense += amount;
+        }
+
+        return totals;
+      },
+      { totalIncome: 0, totalExpense: 0 }
+    );
+  }, [transactions]);
 
   const totalBalance = accounts
     .filter((account) => account.isActive)
@@ -486,7 +540,7 @@ function Overview({ onNavigate, onAddTransaction }: OverviewProps) {
               <span className="summary-card-label">TOTAL INCOME</span>
             </div>
 
-            <h2 className="summary-card-value">₹0.00</h2>
+            <h2 className="summary-card-value">{transactionsLoading ? "Loading..." : formatCurrency(totalIncome)}</h2>
 
             <div className="summary-card-footer">
               <span>Income received</span>
@@ -503,7 +557,7 @@ function Overview({ onNavigate, onAddTransaction }: OverviewProps) {
               <span className="summary-card-label">TOTAL EXPENSES</span>
             </div>
 
-            <h2 className="summary-card-value">₹0.00</h2>
+            <h2 className="summary-card-value">{transactionsLoading ? "Loading..." : formatCurrency(totalExpense)}</h2>
 
             <div className="summary-card-footer">
               <span>Money spent</span>
@@ -561,27 +615,52 @@ function Overview({ onNavigate, onAddTransaction }: OverviewProps) {
             </div>
           ) : (
             <div className="dashboard-accounts-grid">
-              {accounts.map((account) => (
-                <div
-                  className="overview-account-wrapper"
-                  key={account.bankId}
-                >
-                  <AccountCard
-                    account={account}
-                    onEdit={handleEditAccount}
-                    onDelete={handleDeleteAccount}
-                  />
+              {accounts.map((account) => {
+                // Match every transaction to its bank account.
+                // These account-card totals include all available transaction history.
+                const accountTransactions = transactions.filter(
+                  (transaction) =>
+                    Number(transaction.account?.bankId) === Number(account.bankId)
+                );
 
-                  <button
-                    className="add-transaction-btn"
-                    disabled={!account.isActive}
-                    onClick={() => onAddTransaction(account)}
+                const accountIncome = accountTransactions
+                  .filter((transaction) => transaction.transactionType === "INCOME")
+                  .reduce(
+                    (total, transaction) => total + Number(transaction.amount || 0),
+                    0
+                  );
+
+                const accountExpense = accountTransactions
+                  .filter((transaction) => transaction.transactionType === "EXPENSE")
+                  .reduce(
+                    (total, transaction) => total + Number(transaction.amount || 0),
+                    0
+                  );
+
+                return (
+                  <div
+                    className="overview-account-wrapper"
+                    key={account.bankId}
                   >
-                    <Plus size={17} />
-                    Add Transaction
-                  </button>
-                </div>
-              ))}
+                    <AccountCard
+                      account={account}
+                      onEdit={handleEditAccount}
+                      onDelete={handleDeleteAccount}
+                      totalIncome={accountIncome}
+                      totalExpense={accountExpense}
+                    />
+
+                    <button
+                      className="add-transaction-btn"
+                      disabled={!account.isActive}
+                      onClick={() => onAddTransaction(account)}
+                    >
+                      <Plus size={17} />
+                      Add Transaction
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

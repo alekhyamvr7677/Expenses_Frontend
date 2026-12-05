@@ -66,10 +66,8 @@ const AccountCard = ({
         return "account-default";
     }
   };
-const currentBalance =
-  Number(account.openingBalance || 0) +
-  Number(totalIncome || 0) -
-  Number(totalExpense || 0);
+// The Accounts API is the source of truth for the current balance.
+  const currentBalance = Number(account.currentBalance ?? 0);
   return (
     <>
       <style>{`
@@ -95,7 +93,24 @@ const currentBalance =
           align-items: center;
           margin-bottom: 21px;
         }
+.ac-opening-balance {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 13px;
+  border-radius: 10px;
+  background: #f5f7fb;
+  color: #7d899d;
+  font-size: 11px;
+}
 
+.ac-opening-balance strong {
+  color: #26354c;
+  font-size: 13px;
+  font-weight: 800;
+}
         .ac-icon {
           width: 46px;
           height: 46px;
@@ -319,6 +334,16 @@ const currentBalance =
         </span>
 
         <h3 className="ac-name">{account.bankName}</h3>
+
+<div className="ac-opening-balance">
+  <span>Opening Balance</span>
+  <strong>
+    {formatCurrency(
+      Number(account.openingBalance || 0),
+      account.currency
+    )}
+  </strong>
+</div>
 
 <div className="ac-balance">
   {formatCurrency(currentBalance, account.currency)}

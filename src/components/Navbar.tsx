@@ -12,6 +12,7 @@ import {
   ChevronDown,
   Menu,
   X,
+   ChartNoAxesCombined,
 } from "lucide-react";
 
 interface NavbarProps {
@@ -21,6 +22,7 @@ interface NavbarProps {
 
 const navigationItems = [
   { name: "Overview", icon: LayoutDashboard },
+   { name: "Analytics", icon: ChartNoAxesCombined },
   { name: "Transactions", icon: Receipt },
   { name: "Budgets", icon: Target },
   { name: "Reports", icon: PieChart },

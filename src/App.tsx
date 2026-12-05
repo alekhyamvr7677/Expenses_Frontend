@@ -17,9 +17,17 @@ import Navbar from "./components/Navbar";
 import AccountCard from "./components/AccountCard";
 import AddAccountModal from "./components/AddAccountModal";
 import TransactionModal from "./components/TransactionModal";
+import DashboardAnalytics from "./pages/DashboardAnalytics";
 import TransactionList from "./components/TransactionList";
-import { createTransaction } from "./services/transactionService";
-import type { CreateTransactionPayload } from "./types/transaction.types";
+import {
+  createTransaction,
+  getTransactions,
+} from "./services/transactionService";
+
+import type {
+  CreateTransactionPayload,
+  Transaction,
+} from "./types/transaction.types";
 import type {
   Account,
   CreateAccountPayload,
@@ -44,6 +52,7 @@ function App() {
   const [activePage, setActivePage] = useState("Overview");
 
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -69,10 +78,21 @@ const [transactionRefreshKey, setTransactionRefreshKey] = useState(0);
       setLoading(false);
     }
   };
+const fetchTransactions = async () => {
+  try {
+    const response = await getTransactions();
 
-  useEffect(() => {
-    fetchAccounts();
-  }, []);
+    setTransactions(
+      Array.isArray(response) ? response : []
+    );
+  } catch (error) {
+    console.error("Transaction loading error:", error);
+  }
+};
+useEffect(() => {
+  fetchAccounts();
+  fetchTransactions();
+}, []);
 
   // Display all accounts returned by the API
   const allAccounts = accounts;
@@ -158,7 +178,10 @@ const handleSaveTransaction = async (
 
     await createTransaction(payload);
 
-    // Refresh the saved transactions list
+    // Refresh transactions for Account Cards
+    await fetchTransactions();
+
+    // Refresh Recent Transactions list
     setTransactionRefreshKey((prev) => prev + 1);
 
     setShowTransactionModal(false);
@@ -792,29 +815,69 @@ const handleSaveTransaction = async (
                     </p>
                   </div>
                 ) : (
-        <div className="dashboard-accounts-grid">
-  {allAccounts.map((account) => (
-    <div className="account-transaction-wrapper" key={account.bankId}>
-      <AccountCard
-        account={account}
-        onEdit={handleEditAccount}
-        onDelete={handleDeleteAccount}
-      />
+<div className="dashboard-accounts-grid">
+  {allAccounts.map((account) => {
+    // Get transactions belonging to this bank account
+    const accountTransactions = transactions.filter(
+      (transaction) =>
+        Number(transaction.account?.bankId) ===
+        Number(account.bankId)
+    );
 
-      <button
-        className="account-add-transaction-btn"
-        onClick={() => handleAddTransaction(account)}
+    // Calculate total income
+    const totalIncome = accountTransactions
+      .filter(
+        (transaction) =>
+          transaction.transactionType === "INCOME"
+      )
+      .reduce(
+        (total, transaction) =>
+          total + Number(transaction.amount || 0),
+        0
+      );
+
+    // Calculate total expense
+    const totalExpense = accountTransactions
+      .filter(
+        (transaction) =>
+          transaction.transactionType === "EXPENSE"
+      )
+      .reduce(
+        (total, transaction) =>
+          total + Number(transaction.amount || 0),
+        0
+      );
+
+    return (
+      <div
+        className="account-transaction-wrapper"
+        key={account.bankId}
       >
-        <Plus size={16} />
-        Add Transaction
-      </button>
-    </div>
-  ))}
+        <AccountCard
+          account={account}
+          onEdit={handleEditAccount}
+          onDelete={handleDeleteAccount}
+          totalIncome={totalIncome}
+          totalExpense={totalExpense}
+        />
+
+        <button
+          className="account-add-transaction-btn"
+          onClick={() => handleAddTransaction(account)}
+        >
+          <Plus size={16} />
+          Add Transaction
+        </button>
+      </div>
+    );
+  })}
 </div>
                 )}
               </section>
               <TransactionList refreshKey={transactionRefreshKey} />
             </>
+          ) : activePage === "Analytics" ? (
+            <DashboardAnalytics />
           ) : (
             <div className="dashboard-placeholder">
               <div className="dashboard-placeholder-icon">
