@@ -9,13 +9,13 @@ import {
   RefreshCw,
   AlertCircle,
   Loader2,
-  Receipt,
+  // Receipt,
 } from "lucide-react";
 
 import AccountCard from "../components/AccountCard";
 import AddAccountModal from "../components/AddAccountModal";
 import { getTransactions } from "../services/transactionService";
-
+import TransactionList from "../components/TransactionList";
 import { useAccounts } from "../hooks/useAccounts";
 
 import type {
@@ -665,7 +665,27 @@ function Overview({ onNavigate, onAddTransaction }: OverviewProps) {
           )}
         </section>
       </div>
+      {/* Recent Transactions */}
+      <section className="dashboard-section">
+        <div className="dashboard-section-heading">
+          <div>
+            <h2>Recent Transactions</h2>
+            <p>
+              View and manage your income and expenses.
+            </p>
+          </div>
 
+          <button
+            className="dashboard-text-btn"
+            onClick={() => onNavigate("Transactions")}
+          >
+            View All
+            <ArrowUpRight size={16} />
+          </button>
+        </div>
+
+        <TransactionList refreshKey={0} />
+      </section>
       {/* Add / Edit Account Modal */}
       <AddAccountModal
         isOpen={showAccountModal}

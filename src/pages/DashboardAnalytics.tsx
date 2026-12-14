@@ -1,20 +1,14 @@
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+
 import {
   ResponsiveContainer,
   PieChart,
   Pie,
   Cell,
   Tooltip,
-  Legend,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  LineChart,
-  Line,
 } from "recharts";
+
 import {
   TrendingUp,
   TrendingDown,
@@ -22,14 +16,28 @@ import {
   RefreshCw,
   Loader2,
   ChartNoAxesCombined,
+  ReceiptText,
+  CalendarDays,
+  Building2,
+  Tags,
 } from "lucide-react";
 
-import { getTransactions } from "../services/transactionService";
 import { getAccounts } from "../services/accountService";
-import type { Transaction } from "../types/transaction.types";
-import type { Account } from "../types/account.types";
+import { getCategories } from "../services/categoryService";
 
-type DateRange = "month" | "3months" | "6months" | "year";
+import {
+  getDashboardSummary,
+  type DashboardSummaryResponse,
+} from "../services/dashboardService";
+
+import type { Account } from "../types/account.types";
+import type { Category } from "../types/category.types";
+
+/* ================= TYPES ================= */
+
+type ReportMode = "DAILY" | "MONTHLY" | "YEARLY";
+
+/* ================= CONSTANTS ================= */
 
 const COLORS = [
   "#159c78",
@@ -39,967 +47,1009 @@ const COLORS = [
   "#e17b83",
   "#54a9bd",
   "#9ba6b6",
+  "#d4a72c",
 ];
+
+/* ================= HELPERS ================= */
 
 const formatCurrency = (value: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    maximumFractionDigits: 0,
-  }).format(value || 0);
+    maximumFractionDigits: 2,
+  }).format(Number(value) || 0);
 
-const getTransactionDate = (transaction: Transaction) => {
-  const value = transaction.transactionDate || transaction.createdAt;
-  if (!value) return null;
+const formatDate = (value: string) => {
+  if (!value) return "-";
 
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
+  const date = new Date(`${value}T00:00:00`);
+
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
 };
 
-const getStartDate = (range: DateRange) => {
-  const now = new Date();
+const getTodayDate = () => {
+  const today = new Date();
 
-  switch (range) {
-    case "month":
-      return new Date(now.getFullYear(), now.getMonth(), 1);
-    case "3months":
-      return new Date(now.getFullYear(), now.getMonth() - 2, 1);
-    case "6months":
-      return new Date(now.getFullYear(), now.getMonth() - 5, 1);
-    case "year":
-      return new Date(now.getFullYear(), 0, 1);
-  }
+  return [
+    today.getFullYear(),
+    String(today.getMonth() + 1).padStart(2, "0"),
+    String(today.getDate()).padStart(2, "0"),
+  ].join("-");
 };
 
-const dateKey = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const getMonthRange = (value: string) => {
+  const [year, month] = value.split("-").map(Number);
+
+  const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+
+  const lastDay = new Date(year, month, 0).getDate();
+
+  const endDate = `${year}-${String(month).padStart(2, "0")}-${String(
+    lastDay
+  ).padStart(2, "0")}`;
+
+  return { startDate, endDate };
+};
+
+const getYearRange = (year: number) => ({
+  startDate: `${year}-01-01`,
+  endDate: `${year}-12-31`,
+});
+
+const getCategoryId = (category: Category) => {
+  const item = category as Category & {
+    categoryId?: number;
+    id?: number;
+  };
+
+  return item.categoryId ?? item.id ?? 0;
+};
+
+const getCategoryName = (category: Category) => {
+  const item = category as Category & {
+    categoryName?: string;
+    name?: string;
+  };
+
+  return item.categoryName ?? item.name ?? "Unnamed Category";
+};
+
+/* ================= COMPONENT ================= */
 
 const DashboardAnalytics = () => {
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  /* ================= FILTER STATES ================= */
+
+  const today = getTodayDate();
+
+  const currentMonth = today.slice(0, 7);
+  const currentYear = Number(today.slice(0, 4));
+
+  const [reportMode, setReportMode] = useState<ReportMode>("DAILY");
+
+  const [selectedDate, setSelectedDate] = useState(today);
+
+  const [selectedMonth, setSelectedMonth] = useState(currentMonth);
+  const [selectedYear, setSelectedYear] = useState(currentYear);
+
+  const initialMonthRange = getMonthRange(currentMonth);
+
+  const [startDate, setStartDate] = useState(
+    initialMonthRange.startDate
+  );
+
+  const [endDate, setEndDate] = useState(
+    initialMonthRange.endDate
+  );
+
+  const [selectedBankId, setSelectedBankId] = useState("all");
+  const [selectedCategoryId, setSelectedCategoryId] = useState("all");
+
+  /* ================= DATA STATES ================= */
+
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [range, setRange] = useState<DateRange>("month");
-  // "all" shows combined analytics; a bankId shows analytics for one account.
-  const [selectedAccountId, setSelectedAccountId] = useState<string>("all");
+  const [categories, setCategories] = useState<Category[]>([]);
+
+  const [dashboardData, setDashboardData] =
+    useState<DashboardSummaryResponse | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const fetchData = async () => {
+  /* ================= LOAD BANKS AND CATEGORIES ================= */
+
+  useEffect(() => {
+    const loadFilters = async () => {
+      try {
+        const [accountData, categoryData] = await Promise.all([
+          getAccounts(),
+          getCategories(),
+        ]);
+
+        setAccounts(
+          Array.isArray(accountData) ? accountData : []
+        );
+
+        setCategories(
+          Array.isArray(categoryData) ? categoryData : []
+        );
+      } catch (err) {
+        console.error("Filter loading error:", err);
+      }
+    };
+
+    loadFilters();
+  }, []);
+
+  /* ================= HANDLE REPORT MODE ================= */
+
+  const handleReportModeChange = (mode: ReportMode) => {
+    setReportMode(mode);
+
+    if (mode === "MONTHLY") {
+      const range = getMonthRange(selectedMonth);
+
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+    }
+
+    if (mode === "YEARLY") {
+      const range = getYearRange(selectedYear);
+
+      setStartDate(range.startDate);
+      setEndDate(range.endDate);
+    }
+  };
+
+  /* ================= MONTH CHANGE ================= */
+
+  const handleMonthChange = (value: string) => {
+    setSelectedMonth(value);
+
+    if (!value) return;
+
+    const range = getMonthRange(value);
+
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
+
+  /* ================= YEAR CHANGE ================= */
+
+  const handleYearChange = (value: number) => {
+    setSelectedYear(value);
+
+    if (!value || value < 1900 || value > 9999) return;
+
+    const range = getYearRange(value);
+
+    setStartDate(range.startDate);
+    setEndDate(range.endDate);
+  };
+
+  /* ================= FETCH DASHBOARD API ================= */
+
+  const fetchData = useCallback(async () => {
+    if (reportMode !== "DAILY") {
+      if (!startDate || !endDate) {
+        setError("Please select both From Date and To Date.");
+        return;
+      }
+
+      if (startDate > endDate) {
+        setError("From Date cannot be later than To Date.");
+        return;
+      }
+    }
+
     try {
       setLoading(true);
       setError("");
 
-      const [transactionData, accountData] = await Promise.all([
-        getTransactions(),
-        getAccounts(),
-      ]);
+      const response = await getDashboardSummary({
+        period: reportMode === "DAILY" ? "DAILY" : "CUSTOM",
 
-      setTransactions(
-        Array.isArray(transactionData) ? transactionData : []
-      );
-      setAccounts(Array.isArray(accountData) ? accountData : []);
+        ...(reportMode === "DAILY"
+          ? { date: selectedDate }
+          : {
+              startDate,
+              endDate,
+            }),
+
+        ...(selectedBankId !== "all" && {
+          bankId: Number(selectedBankId),
+        }),
+
+        ...(selectedCategoryId !== "all" && {
+          categoryId: Number(selectedCategoryId),
+        }),
+      });
+
+      setDashboardData(response);
     } catch (err) {
-      console.error("Analytics loading error:", err);
-      setError("Unable to load analytics. Please check your connection.");
+      console.error("Dashboard analytics API error:", err);
+
+      setError("Unable to load analytics. Please try again.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [
+    reportMode,
+    selectedDate,
+    startDate,
+    endDate,
+    selectedBankId,
+    selectedCategoryId,
+  ]);
+
+  /* ================= AUTO FETCH ================= */
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [fetchData]);
 
-  const startDate = useMemo(() => getStartDate(range), [range]);
+  /* ================= API RESPONSE ================= */
 
-  const selectedAccounts = useMemo(
-    () =>
-      selectedAccountId === "all"
-        ? accounts
-        : accounts.filter(
-            (account) => String(account.bankId) === selectedAccountId
-          ),
-    [accounts, selectedAccountId]
+  const summary = dashboardData?.summary;
+
+  const totalIncome = Number(summary?.totalIncome ?? 0);
+  const totalExpense = Number(summary?.totalExpenses ?? 0);
+  const currentBalance = Number(summary?.currentBalance ?? 0);
+
+  const totalTransactions = Number(
+    summary?.totalTransactions ?? 0
   );
 
-  const selectedTransactions = useMemo(
-    () =>
-      selectedAccountId === "all"
-        ? transactions
-        : transactions.filter(
-            (transaction) =>
-              String(transaction.account?.bankId ?? "") === selectedAccountId
-          ),
-    [transactions, selectedAccountId]
+  const categoryBreakdown = dashboardData?.categoryBreakdown ?? [];
+  const dailyExpenses = dashboardData?.dailyExpenses ?? [];
+
+  const expenseData = categoryBreakdown.map((item) => ({
+    name: item.categoryName,
+    value: Number(item.totalAmount) || 0,
+  }));
+
+  const selectedAccount = accounts.find(
+    (account) => String(account.bankId) === selectedBankId
   );
 
-  const selectedAccount =
-    selectedAccountId === "all"
-      ? null
-      : accounts.find((account) => String(account.bankId) === selectedAccountId) || null;
-
-  const filteredTransactions = useMemo(
-    () =>
-      selectedTransactions.filter((transaction) => {
-        const date = getTransactionDate(transaction);
-        return date && date >= startDate && date <= new Date();
-      }),
-    [selectedTransactions, startDate]
+  const selectedCategory = categories.find(
+    (category) =>
+      String(getCategoryId(category)) === selectedCategoryId
   );
 
-  const totalIncome = filteredTransactions
-    .filter((t) => t.transactionType === "INCOME")
-    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+  const filterClass =
+    "w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100";
 
-  const totalExpense = filteredTransactions
-    .filter((t) => t.transactionType === "EXPENSE")
-    .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+  /* ================= INITIAL LOADING ================= */
 
-  const openingBalance = selectedAccounts
-    .filter((account) => account.isActive)
-    .reduce(
-      (sum, account) => sum + Number(account.openingBalance || 0),
-      0
-    );
-
-  // Current balance uses all available transactions for the selected account(s),
-  // not only the currently selected report period.
-  const currentBalance = selectedTransactions.reduce(
-    (sum, transaction) =>
-      sum +
-      (transaction.transactionType === "INCOME"
-        ? Number(transaction.amount || 0)
-        : -Number(transaction.amount || 0)),
-    openingBalance
-  );
-
-  // Expense category donut data
-  const expenseData = useMemo(() => {
-    const categoryTotals = new Map<string, number>();
-
-    filteredTransactions
-      .filter((t) => t.transactionType === "EXPENSE")
-      .forEach((t) => {
-        const category = t.category?.categoryName || "Uncategorized";
-        categoryTotals.set(
-          category,
-          (categoryTotals.get(category) || 0) + Number(t.amount || 0)
-        );
-      });
-
-    return Array.from(categoryTotals, ([name, value]) => ({
-      name,
-      value,
-    })).sort((a, b) => b.value - a.value);
-  }, [filteredTransactions]);
-
-  // Monthly income and expense data
-  const monthlyData = useMemo(() => {
-    const months: {
-      key: string;
-      month: string;
-      income: number;
-      expense: number;
-    }[] = [];
-
-    const now = new Date();
-    const cursor = new Date(
-      startDate.getFullYear(),
-      startDate.getMonth(),
-      1
-    );
-
-    while (
-      cursor.getFullYear() < now.getFullYear() ||
-      (cursor.getFullYear() === now.getFullYear() &&
-        cursor.getMonth() <= now.getMonth())
-    ) {
-      const key = `${cursor.getFullYear()}-${String(
-        cursor.getMonth() + 1
-      ).padStart(2, "0")}`;
-
-      months.push({
-        key,
-        month: cursor.toLocaleDateString("en-IN", {
-          month: "short",
-          year: "2-digit",
-        }),
-        income: 0,
-        expense: 0,
-      });
-
-      cursor.setMonth(cursor.getMonth() + 1);
-    }
-
-    filteredTransactions.forEach((t) => {
-      const date = getTransactionDate(t);
-      if (!date) return;
-
-      const key = `${date.getFullYear()}-${String(
-        date.getMonth() + 1
-      ).padStart(2, "0")}`;
-
-      const month = months.find((m) => m.key === key);
-      if (!month) return;
-
-      if (t.transactionType === "INCOME") {
-        month.income += Number(t.amount || 0);
-      } else {
-        month.expense += Number(t.amount || 0);
-      }
-    });
-
-    return months;
-  }, [filteredTransactions, startDate]);
-
-  // Running combined balance trend.
-  // Assumes the API returns the complete transaction history.
-  const balanceData = useMemo(() => {
-    const sorted = selectedTransactions
-      .map((transaction) => ({
-        transaction,
-        date: getTransactionDate(transaction),
-      }))
-      .filter(
-        (item): item is { transaction: Transaction; date: Date } =>
-          item.date !== null
-      )
-      .sort((a, b) => a.date.getTime() - b.date.getTime());
-
-    let runningBalance = openingBalance;
-
-    // Apply transactions before the selected range to get its starting balance.
-    sorted.forEach(({ transaction, date }) => {
-      if (date >= startDate) return;
-
-      const amount = Number(transaction.amount || 0);
-      runningBalance +=
-        transaction.transactionType === "INCOME" ? amount : -amount;
-    });
-
-    const dailyChanges = new Map<string, number>();
-
-    sorted.forEach(({ transaction, date }) => {
-      if (date < startDate || date > new Date()) return;
-
-      const key = dateKey(date);
-      const amount = Number(transaction.amount || 0);
-      const change =
-        transaction.transactionType === "INCOME" ? amount : -amount;
-
-      dailyChanges.set(key, (dailyChanges.get(key) || 0) + change);
-    });
-
-    const points = [
-      {
-        date: startDate.toLocaleDateString("en-IN", {
-          day: "2-digit",
-          month: "short",
-        }),
-        balance: runningBalance,
-      },
-    ];
-
-    Array.from(dailyChanges.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .forEach(([key, change]) => {
-        runningBalance += change;
-
-        const [, month, day] = key.split("-");
-
-        points.push({
-          date: new Date(
-            Number(key.slice(0, 4)),
-            Number(month) - 1,
-            Number(day)
-          ).toLocaleDateString("en-IN", {
-            day: "2-digit",
-            month: "short",
-          }),
-          balance: runningBalance,
-        });
-      });
-
-    return points;
-  }, [selectedTransactions, openingBalance, startDate]);
-
-  const rangeOptions: { label: string; value: DateRange }[] = [
-    { label: "This Month", value: "month" },
-    { label: "3 Months", value: "3months" },
-    { label: "6 Months", value: "6months" },
-    { label: "This Year", value: "year" },
-  ];
-
-  if (loading) {
+  if (loading && !dashboardData) {
     return (
-      <div className="analytics-state">
-        <Loader2 className="analytics-spinner" size={30} />
-        <p>Preparing your financial analytics...</p>
-        <style>{analyticsStyles}</style>
+      <div className="flex min-h-[400px] flex-col items-center justify-center gap-3">
+        <Loader2
+          className="animate-spin text-emerald-600"
+          size={34}
+        />
+
+        <p className="text-sm font-medium text-gray-500">
+          Preparing your financial analytics...
+        </p>
       </div>
     );
   }
 
-  if (error) {
+  /* ================= INITIAL ERROR ================= */
+
+  if (error && !dashboardData) {
     return (
-      <div className="analytics-state">
-        <p>{error}</p>
-        <button className="analytics-retry" onClick={fetchData}>
-          <RefreshCw size={15} /> Try Again
+      <div className="flex min-h-[400px] flex-col items-center justify-center gap-4 rounded-2xl border border-gray-100 bg-white p-6 text-center shadow-sm">
+        <TrendingDown className="text-red-500" size={30} />
+
+        <div>
+          <h2 className="font-semibold text-gray-800">
+            Unable to load analytics
+          </h2>
+
+          <p className="mt-1 text-sm text-gray-500">
+            {error}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={fetchData}
+          className="flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+        >
+          <RefreshCw size={16} />
+          Try Again
         </button>
-        <style>{analyticsStyles}</style>
       </div>
     );
   }
+
+  /* ================= MAIN UI ================= */
 
   return (
-    <div className="analytics-page">
-      <style>{analyticsStyles}</style>
+    <div className="space-y-6 text-gray-800">
 
-      <div className="analytics-header">
+      {/* HEADER */}
+
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <div className="analytics-eyebrow">
-            <ChartNoAxesCombined size={15} />
+          <div className="mb-2 flex items-center gap-2 text-xs font-bold tracking-[0.15em] text-emerald-600">
+            <ChartNoAxesCombined size={16} />
             YOUR FINANCIAL INSIGHTS
           </div>
-          <h1>Financial Analytics</h1>
-          <p>Understand your spending, income and balance trends.</p>
+
+          <h1 className="text-2xl font-bold tracking-tight text-slate-800 sm:text-3xl">
+            Financial Analytics
+          </h1>
+
+          <p className="mt-1 text-sm text-gray-500">
+            Understand your income, expenses and account balance.
+          </p>
         </div>
 
-        <button className="analytics-refresh" onClick={fetchData}>
-          <RefreshCw size={15} />
-          Refresh
+        <button
+          type="button"
+          onClick={fetchData}
+          disabled={loading}
+          className="flex items-center justify-center gap-2 self-start rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 sm:self-auto"
+        >
+          <RefreshCw
+            size={16}
+            className={loading ? "animate-spin" : ""}
+          />
+
+          {loading ? "Refreshing..." : "Refresh"}
         </button>
       </div>
 
-      <div className="analytics-filter-row">
-        <div>
-          <span className="analytics-filter-label">REPORT PERIOD</span>
-          <div className="analytics-range-options">
-            {rangeOptions.map((option) => (
-              <button
-                key={option.value}
-                className={
-                  range === option.value ? "analytics-range active" : "analytics-range"
-                }
-                onClick={() => setRange(option.value)}
-              >
-                {option.label}
-              </button>
-            ))}
+      {/* FILTERS */}
+
+      <section className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm sm:p-5">
+
+        <div className="mb-5 flex items-center gap-2">
+          <div className="rounded-lg bg-emerald-50 p-2">
+            <CalendarDays size={18} className="text-emerald-600" />
+          </div>
+
+          <div>
+            <h2 className="text-sm font-bold text-gray-800">
+              Analytics Filters
+            </h2>
+
+            <p className="text-xs text-gray-400">
+              Choose your reporting period and account filters.
+            </p>
           </div>
         </div>
 
-        <div className="analytics-account-filter">
-          <span className="analytics-filter-label">ACCOUNT VIEW</span>
-          <div className="analytics-account-options" role="group" aria-label="Filter analytics by account">
-            <button
-              type="button"
-              className={selectedAccountId === "all" ? "analytics-account-option active" : "analytics-account-option"}
-              aria-pressed={selectedAccountId === "all"}
-              onClick={() => setSelectedAccountId("all")}
-            >
-              All Accounts
-            </button>
-            {accounts.map((account) => (
-              <button
-                type="button"
-                key={account.bankId}
-                className={selectedAccountId === String(account.bankId) ? "analytics-account-option active" : "analytics-account-option"}
-                aria-pressed={selectedAccountId === String(account.bankId)}
-                onClick={() => setSelectedAccountId(String(account.bankId))}
-              >
-                {account.bankName}
-              </button>
-            ))}
+        {/* DAILY / MONTHLY / YEARLY TOGGLE */}
+
+        <div className="mb-5">
+          <label className="mb-2 block text-xs font-semibold text-gray-500">
+            REPORT PERIOD
+          </label>
+
+          <div className="inline-flex flex-wrap rounded-xl bg-gray-100 p-1">
+            {(["DAILY", "MONTHLY", "YEARLY"] as ReportMode[]).map(
+              (mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => handleReportModeChange(mode)}
+                  className={`rounded-lg px-5 py-2.5 text-sm font-semibold transition ${
+                    reportMode === mode
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-gray-500 hover:text-gray-800"
+                  }`}
+                >
+                  {mode.charAt(0) + mode.slice(1).toLowerCase()}
+                </button>
+              )
+            )}
           </div>
         </div>
 
-        <span className="analytics-period-note">
-          {startDate.toLocaleDateString("en-IN")} –{" "}
-          {new Date().toLocaleDateString("en-IN")}
-        </span>
-      </div>
+        {/* DYNAMIC DATE FILTERS */}
 
-      <div className="analytics-kpi-grid">
-        <div className="analytics-kpi">
-          <div className="analytics-kpi-icon income">
-            <TrendingUp size={20} />
-          </div>
-          <span>Total Income</span>
-          <strong className="income-text">{formatCurrency(totalIncome)}</strong>
-          <small>Selected period</small>
-        </div>
+        {reportMode === "DAILY" && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
 
-        <div className="analytics-kpi">
-          <div className="analytics-kpi-icon expense">
-            <TrendingDown size={20} />
-          </div>
-          <span>Total Expenses</span>
-          <strong className="expense-text">{formatCurrency(totalExpense)}</strong>
-          <small>Selected period</small>
-        </div>
-
-        <div className="analytics-kpi">
-          <div className="analytics-kpi-icon balance">
-            <Wallet size={20} />
-          </div>
-          <span>{selectedAccount ? `${selectedAccount.bankName} Balance` : "Current Combined Balance"}</span>
-          <strong>{formatCurrency(currentBalance)}</strong>
-          <small>
-            {selectedAccount
-              ? `Opening balance + all ${selectedAccount.bankName} transactions`
-              : `Opening balances + all transactions across ${selectedAccounts.length} accounts`}
-          </small>
-        </div>
-      </div>
-
-      <div className="analytics-main-grid">
-        <section className="analytics-panel expense-panel">
-          <div className="analytics-panel-heading">
             <div>
-              <h2>Expense Breakdown</h2>
-              <p>Where your money is going</p>
+              <label className="mb-2 block text-xs font-semibold text-gray-500">
+                SELECT DATE
+              </label>
+
+              <input
+                type="date"
+                value={selectedDate}
+                max={getTodayDate()}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className={filterClass}
+              />
             </div>
-            <span className="analytics-panel-tag">BY CATEGORY</span>
+
+          </div>
+        )}
+
+        {reportMode === "MONTHLY" && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-gray-500">
+                SELECT MONTH
+              </label>
+
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => handleMonthChange(e.target.value)}
+                className={filterClass}
+              />
+            </div>
+
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-gray-500">
+                FROM DATE
+              </label>
+
+              <input
+                type="date"
+                value={startDate}
+                max={endDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className={filterClass}
+              />
+            </div>
+
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-gray-500">
+                TO DATE
+              </label>
+
+              <input
+                type="date"
+                value={endDate}
+                min={startDate}
+                max={getTodayDate()}
+                onChange={(e) => setEndDate(e.target.value)}
+                className={filterClass}
+              />
+            </div>
+
+          </div>
+        )}
+
+        {reportMode === "YEARLY" && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-gray-500">
+                SELECT YEAR
+              </label>
+
+              <input
+                type="number"
+                min="1900"
+                max="9999"
+                value={selectedYear}
+                onChange={(e) =>
+                  handleYearChange(Number(e.target.value))
+                }
+                className={filterClass}
+              />
+            </div>
+
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-gray-500">
+                FROM DATE
+              </label>
+
+              <input
+                type="date"
+                value={startDate}
+                max={endDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className={filterClass}
+              />
+            </div>
+
+            <div>
+              <label className="mb-2 block text-xs font-semibold text-gray-500">
+                TO DATE
+              </label>
+
+              <input
+                type="date"
+                value={endDate}
+                min={startDate}
+                max={getTodayDate()}
+                onChange={(e) => setEndDate(e.target.value)}
+                className={filterClass}
+              />
+            </div>
+
+          </div>
+        )}
+
+        {/* BANK AND CATEGORY */}
+
+        <div className="mt-5 grid grid-cols-1 gap-4 border-t border-gray-100 pt-5 sm:grid-cols-2">
+
+          <div>
+            <label className="mb-2 flex items-center gap-2 text-xs font-semibold text-gray-500">
+              <Building2 size={14} />
+              BANK / ACCOUNT
+            </label>
+
+            <select
+              value={selectedBankId}
+              onChange={(e) => setSelectedBankId(e.target.value)}
+              className={filterClass}
+            >
+              <option value="all">All Accounts</option>
+
+              {accounts.map((account) => (
+                <option
+                  key={account.bankId}
+                  value={account.bankId}
+                >
+                  {account.bankName}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-2 flex items-center gap-2 text-xs font-semibold text-gray-500">
+              <Tags size={14} />
+              CATEGORY
+            </label>
+
+            <select
+              value={selectedCategoryId}
+              onChange={(e) => setSelectedCategoryId(e.target.value)}
+              className={filterClass}
+            >
+              <option value="all">All Categories</option>
+
+              {categories.map((category) => {
+                const id = getCategoryId(category);
+
+                return (
+                  <option key={id} value={id}>
+                    {getCategoryName(category)}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+        </div>
+
+        {/* SELECTED DATE RANGE */}
+
+        <div className="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+          {reportMode === "DAILY" ? (
+            <span>
+              Daily report: {formatDate(selectedDate)}
+            </span>
+          ) : (
+            <span>
+              Custom report range: {formatDate(startDate)} –{" "}
+              {formatDate(endDate)}
+            </span>
+          )}
+        </div>
+      </section>
+
+      {/* ERROR MESSAGE */}
+
+      {error && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>{error}</span>
+
+          <button
+            type="button"
+            onClick={fetchData}
+            className="shrink-0 font-semibold underline"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* LOADING INDICATOR */}
+
+      {loading && (
+        <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
+          <Loader2 size={17} className="animate-spin" />
+          Updating analytics...
+        </div>
+      )}
+
+      {/* KPI CARDS */}
+
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+
+        {/* INCOME */}
+
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md">
+          <div className="flex items-center justify-between">
+            <div className="rounded-xl bg-emerald-50 p-3">
+              <TrendingUp className="text-emerald-600" size={22} />
+            </div>
+
+            <span className="rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-bold text-emerald-700">
+              INCOME
+            </span>
+          </div>
+
+          <p className="mt-4 text-sm font-medium text-gray-500">
+            Total Income
+          </p>
+
+          <h2 className="mt-1 break-words text-2xl font-bold text-emerald-600">
+            {formatCurrency(totalIncome)}
+          </h2>
+
+          <p className="mt-2 text-xs text-gray-400">
+            Selected reporting period
+          </p>
+        </div>
+
+        {/* EXPENSE */}
+
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md">
+          <div className="flex items-center justify-between">
+            <div className="rounded-xl bg-orange-50 p-3">
+              <TrendingDown className="text-orange-600" size={22} />
+            </div>
+
+            <span className="rounded-full bg-orange-50 px-3 py-1 text-[10px] font-bold text-orange-700">
+              EXPENSE
+            </span>
+          </div>
+
+          <p className="mt-4 text-sm font-medium text-gray-500">
+            Total Expenses
+          </p>
+
+          <h2 className="mt-1 break-words text-2xl font-bold text-orange-600">
+            {formatCurrency(totalExpense)}
+          </h2>
+
+          <p className="mt-2 text-xs text-gray-400">
+            Selected reporting period
+          </p>
+        </div>
+
+        {/* BALANCE */}
+
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md">
+          <div className="flex items-center justify-between">
+            <div className="rounded-xl bg-blue-50 p-3">
+              <Wallet className="text-blue-600" size={22} />
+            </div>
+
+            <span className="rounded-full bg-blue-50 px-3 py-1 text-[10px] font-bold text-blue-700">
+              BALANCE
+            </span>
+          </div>
+
+          <p className="mt-4 text-sm font-medium text-gray-500">
+            Current Balance
+          </p>
+
+          <h2 className="mt-1 break-words text-2xl font-bold text-blue-600">
+            {formatCurrency(currentBalance)}
+          </h2>
+
+          <p className="mt-2 text-xs text-gray-400">
+            {selectedAccount?.bankName ?? "All accounts combined"}
+          </p>
+        </div>
+
+        {/* TRANSACTIONS */}
+
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md">
+          <div className="flex items-center justify-between">
+            <div className="rounded-xl bg-purple-50 p-3">
+              <ReceiptText className="text-purple-600" size={22} />
+            </div>
+
+            <span className="rounded-full bg-purple-50 px-3 py-1 text-[10px] font-bold text-purple-700">
+              ACTIVITY
+            </span>
+          </div>
+
+          <p className="mt-4 text-sm font-medium text-gray-500">
+            Total Transactions
+          </p>
+
+          <h2 className="mt-1 text-2xl font-bold text-purple-600">
+            {totalTransactions.toLocaleString("en-IN")}
+          </h2>
+
+          <p className="mt-2 text-xs text-gray-400">
+            Selected reporting period
+          </p>
+        </div>
+      </section>
+
+      {/* CHART AND SUMMARY */}
+
+      <section className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+
+        {/* CATEGORY CHART */}
+
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+          <div className="mb-5">
+            <h2 className="text-base font-bold text-gray-800">
+              Expense Breakdown
+            </h2>
+
+            <p className="mt-1 text-xs text-gray-400">
+              Expense distribution by category
+            </p>
           </div>
 
           {expenseData.length === 0 ? (
-            <div className="analytics-empty">
-              No expense transactions in this period.
+            <div className="flex min-h-[280px] flex-col items-center justify-center text-center">
+              <Tags size={30} className="text-gray-300" />
+
+              <p className="mt-3 text-sm font-semibold text-gray-500">
+                No expense data available
+              </p>
+
+              <p className="mt-1 text-xs text-gray-400">
+                Try changing your filters.
+              </p>
             </div>
           ) : (
-            <div className="analytics-donut-layout">
-              <div className="analytics-donut">
+            <div className="grid grid-cols-1 items-center gap-4 md:grid-cols-2">
+
+              <div className="relative mx-auto h-[270px] w-full max-w-[300px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
                       data={expenseData}
                       dataKey="value"
                       nameKey="name"
-                      innerRadius="65%"
+                      innerRadius="62%"
                       outerRadius="88%"
                       paddingAngle={3}
                       stroke="none"
                     >
                       {expenseData.map((entry, index) => (
                         <Cell
-                          key={entry.name}
+                          key={`${entry.name}-${index}`}
                           fill={COLORS[index % COLORS.length]}
                         />
                       ))}
                     </Pie>
+
                     <Tooltip
-                      formatter={(value) => formatCurrency(Number(value))}
+                      formatter={(value) =>
+                        formatCurrency(Number(value))
+                      }
                     />
                   </PieChart>
                 </ResponsiveContainer>
-                <div className="analytics-donut-center">
-                  <small>TOTAL SPENT</small>
-                  <strong>{formatCurrency(totalExpense)}</strong>
+
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="text-[10px] font-bold tracking-wider text-gray-400">
+                    TOTAL SPENT
+                  </span>
+
+                  <strong className="mt-1 max-w-[90%] break-words text-center text-lg font-bold text-gray-800">
+                    {formatCurrency(totalExpense)}
+                  </strong>
                 </div>
               </div>
 
-              <div className="analytics-legend">
-                {expenseData.map((item, index) => (
-                  <div className="analytics-legend-item" key={item.name}>
-                    <span
-                      className="analytics-legend-dot"
-                      style={{
-                        background: COLORS[index % COLORS.length],
-                      }}
-                    />
-                    <span className="analytics-legend-name">{item.name}</span>
-                    <strong>{formatCurrency(item.value)}</strong>
+              <div className="space-y-4">
+                {categoryBreakdown.map((item, index) => (
+                  <div
+                    key={item.categoryId}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor:
+                            COLORS[index % COLORS.length],
+                        }}
+                      />
+
+                      <span className="truncate text-xs font-medium text-gray-600">
+                        {item.categoryName}
+                      </span>
+                    </div>
+
+                    <strong className="shrink-0 text-xs font-bold text-gray-800">
+                      {formatCurrency(Number(item.totalAmount))}
+                    </strong>
                   </div>
                 ))}
               </div>
             </div>
           )}
-        </section>
-
-        <section className="analytics-panel">
-          <div className="analytics-panel-heading">
-            <div>
-              <h2>Income vs Expenses</h2>
-              <p>Compare your monthly cash flow</p>
-            </div>
-            <span className="analytics-panel-tag">MONTHLY</span>
-          </div>
-
-          {monthlyData.length === 0 ? (
-            <div className="analytics-empty">No monthly data available.</div>
-          ) : (
-            <div className="analytics-chart">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={monthlyData}
-                  margin={{ top: 12, right: 8, left: 0, bottom: 2 }}
-                  barGap={5}
-                >
-                  <CartesianGrid stroke="#edf0f5" vertical={false} />
-                  <XAxis
-                    dataKey="month"
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fill: "#8995a7", fontSize: 11 }}
-                  />
-                  <YAxis
-                    axisLine={false}
-                    tickLine={false}
-                    tick={{ fill: "#8995a7", fontSize: 10 }}
-                    tickFormatter={(value) =>
-                      value >= 1000 ? `₹${value / 1000}k` : `₹${value}`
-                    }
-                    width={48}
-                  />
-                  <Tooltip
-                    formatter={(value) => formatCurrency(Number(value))}
-                    contentStyle={{
-                      borderRadius: 10,
-                      border: "1px solid #edf0f5",
-                    }}
-                  />
-                  <Legend />
-                  <Bar
-                    dataKey="income"
-                    name="Income"
-                    fill="#159c78"
-                    radius={[5, 5, 0, 0]}
-                    maxBarSize={32}
-                  />
-                  <Bar
-                    dataKey="expense"
-                    name="Expense"
-                    fill="#e58b68"
-                    radius={[5, 5, 0, 0]}
-                    maxBarSize={32}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </section>
-      </div>
-
-      <section className="analytics-panel analytics-balance-panel">
-        <div className="analytics-panel-heading">
-          <div>
-            <h2>Balance Trend</h2>
-            <p>
-              {selectedAccount
-                ? `How your ${selectedAccount.bankName} balance has changed`
-                : "How your combined account balance has changed"}
-            </p>
-          </div>
-          <span className="analytics-panel-tag">BALANCE HISTORY</span>
         </div>
 
-        {selectedTransactions.length === 0 ? (
-          <div className="analytics-empty">
-            Add transactions to see your balance trend.
+        {/* REPORT SUMMARY */}
+
+        <div className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+          <h2 className="text-base font-bold text-gray-800">
+            Report Summary
+          </h2>
+
+          <p className="mt-1 text-xs text-gray-400">
+            Current filter selection
+          </p>
+
+          <div className="mt-5 space-y-4">
+
+            <div className="flex items-center justify-between rounded-xl bg-gray-50 p-4">
+              <span className="text-sm text-gray-600">
+                Report Period
+              </span>
+
+              <strong className="text-sm text-gray-800">
+                {reportMode}
+              </strong>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl bg-gray-50 p-4">
+              <span className="text-sm text-gray-600">
+                Date Selection
+              </span>
+
+              <strong className="text-right text-sm text-gray-800">
+                {reportMode === "DAILY"
+                  ? formatDate(selectedDate)
+                  : `${formatDate(startDate)} - ${formatDate(endDate)}`}
+              </strong>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl bg-gray-50 p-4">
+              <span className="text-sm text-gray-600">
+                Account
+              </span>
+
+              <strong className="text-sm text-gray-800">
+                {selectedAccount?.bankName ?? "All Accounts"}
+              </strong>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl bg-gray-50 p-4">
+              <span className="text-sm text-gray-600">
+                Category
+              </span>
+
+              <strong className="text-sm text-gray-800">
+                {selectedCategoryId === "all"
+                  ? "All Categories"
+                  : selectedCategory
+                    ? getCategoryName(selectedCategory)
+                    : "Selected Category"}
+              </strong>
+            </div>
+          </div>
+
+          <div className="mt-5 rounded-xl border border-emerald-100 bg-emerald-50 p-4">
+            <p className="text-xs font-semibold text-emerald-700">
+              Total Transactions
+            </p>
+
+            <p className="mt-1 text-2xl font-bold text-emerald-800">
+              {totalTransactions.toLocaleString("en-IN")}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* EXPENSE TABLE */}
+
+      <section className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
+
+        <div className="flex flex-col justify-between gap-3 border-b border-gray-100 p-5 sm:flex-row sm:items-center">
+          <div>
+            <h2 className="text-base font-bold text-gray-800">
+              Expense Transactions
+            </h2>
+
+            <p className="mt-1 text-xs text-gray-400">
+              Expense entries returned by the dashboard API
+            </p>
+          </div>
+
+          <span className="w-fit rounded-lg bg-orange-50 px-3 py-1.5 text-xs font-bold text-orange-700">
+            {dailyExpenses.length.toLocaleString("en-IN")} Records
+          </span>
+        </div>
+
+        {dailyExpenses.length === 0 ? (
+          <div className="flex min-h-[180px] flex-col items-center justify-center px-4 text-center">
+            <ReceiptText size={30} className="text-gray-300" />
+
+            <p className="mt-3 text-sm font-semibold text-gray-500">
+              No expense transactions found
+            </p>
           </div>
         ) : (
-          <div className="analytics-chart analytics-line-chart">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={balanceData}
-                margin={{ top: 15, right: 18, left: 5, bottom: 5 }}
-              >
-                <CartesianGrid stroke="#edf0f5" vertical={false} />
-                <XAxis
-                  dataKey="date"
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{ fill: "#8995a7", fontSize: 11 }}
-                  minTickGap={25}
-                />
-                <YAxis
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{ fill: "#8995a7", fontSize: 10 }}
-                  tickFormatter={(value) =>
-                    value >= 1000 ? `₹${value / 1000}k` : `₹${value}`
-                  }
-                  width={52}
-                />
-                <Tooltip
-                  formatter={(value) => formatCurrency(Number(value))}
-                  contentStyle={{
-                    borderRadius: 10,
-                    border: "1px solid #edf0f5",
-                  }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="balance"
-                  name="Account Balance"
-                  stroke="#159c78"
-                  strokeWidth={3}
-                  dot={false}
-                  activeDot={{ r: 6, fill: "#159c78" }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[750px] text-left">
+              <thead>
+                <tr className="bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                  <th className="px-5 py-4">#</th>
+                  <th className="px-5 py-4">Date</th>
+                  <th className="px-5 py-4">Category</th>
+                  <th className="px-5 py-4">Description</th>
+                  <th className="px-5 py-4 text-right">Amount</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-gray-100">
+                {dailyExpenses.map((expense, index) => (
+                  <tr
+                    key={expense.transactionId}
+                    className="transition hover:bg-gray-50"
+                  >
+                    <td className="px-5 py-4 text-xs text-gray-400">
+                      {(index + 1).toLocaleString("en-IN")}
+                    </td>
+
+                    <td className="whitespace-nowrap px-5 py-4 text-sm text-gray-600">
+                      {formatDate(expense.date)}
+                    </td>
+
+                    <td className="px-5 py-4">
+                      <span className="inline-flex rounded-lg bg-purple-50 px-3 py-1.5 text-xs font-semibold capitalize text-purple-700">
+                        {expense.category || "Uncategorized"}
+                      </span>
+                    </td>
+
+                    <td className="max-w-[260px] px-5 py-4 text-sm text-gray-600">
+                      <span className="block truncate">
+                        {expense.description || "-"}
+                      </span>
+                    </td>
+
+                    <td className="whitespace-nowrap px-5 py-4 text-right text-sm font-bold text-orange-600">
+                      {formatCurrency(Number(expense.amount))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
-        <p className="analytics-chart-note">
-          Balance trend assumes the API returns complete transaction history
-          and that opening balances are the starting balances before those transactions.
-        </p>
+
+        <div className="flex flex-col justify-between gap-2 border-t border-gray-100 bg-gray-50/70 px-5 py-3 sm:flex-row sm:items-center">
+          <p className="text-xs text-gray-500">
+            Showing {dailyExpenses.length.toLocaleString("en-IN")} expense records
+          </p>
+
+          <p className="text-xs font-semibold text-gray-700">
+            Total Expenses: {formatCurrency(totalExpense)}
+          </p>
+        </div>
       </section>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 text-xs text-gray-400">
+        <span>Financial Analytics · {reportMode} Report</span>
+        <span>Data provided by Dashboard Summary API</span>
+      </div>
     </div>
   );
 };
-
-const analyticsStyles = `
-.analytics-page {
-  font-family: 'DM Sans', sans-serif;
-  color: #17243b;
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-}
-.analytics-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 15px;
-}
-.analytics-eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #159c78;
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 1.3px;
-  margin-bottom: 10px;
-}
-.analytics-header h1 {
-  font-family: 'Manrope', sans-serif;
-  font-size: clamp(24px, 3vw, 32px);
-  letter-spacing: -1px;
-  margin: 0 0 7px;
-  font-weight: 800;
-}
-.analytics-header p {
-  color: #8995a7;
-  font-size: 13px;
-  margin: 0;
-}
-.analytics-refresh, .analytics-retry {
-  border: 1px solid #dceee7;
-  border-radius: 10px;
-  background: #effaf5;
-  color: #159c78;
-  padding: 11px 14px;
-  font-size: 12px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-}
-.analytics-filter-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: end;
-  flex-wrap: wrap;
-  gap: 15px;
-  background: #fff;
-  border: 1px solid #edf0f5;
-  border-radius: 15px;
-  padding: 16px 18px;
-}
-.analytics-filter-label {
-  display: block;
-  color: #9ba5b4;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 1px;
-  margin-bottom: 9px;
-}
-.analytics-range-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-.analytics-range {
-  border: 1px solid #e9edf2;
-  background: #fff;
-  color: #778397;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.analytics-range.active {
-  background: #159c78;
-  border-color: #159c78;
-  color: #fff;
-}
-.analytics-period-note {
-  color: #8995a7;
-  font-size: 11px;
-  align-self: flex-end;
-}
-.analytics-account-filter {
-  flex: 1 1 100%;
-  min-width: 0;
-  padding-top: 3px;
-}
-.analytics-account-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-.analytics-account-option {
-  border: 1px solid #e3e9f0;
-  background: #f8fafc;
-  color: #718096;
-  border-radius: 999px;
-  padding: 8px 13px;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: .18s ease;
-}
-.analytics-account-option:hover {
-  border-color: #159c78;
-  color: #159c78;
-  transform: translateY(-1px);
-}
-.analytics-account-option.active {
-  background: #159c78;
-  border-color: #159c78;
-  color: #fff;
-  box-shadow: 0 4px 10px #159c7825;
-}
-.analytics-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 15px;
-}
-.analytics-kpi {
-  background: #fff;
-  border: 1px solid #edf0f5;
-  border-radius: 15px;
-  padding: 19px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-.analytics-kpi-icon {
-  width: 39px;
-  height: 39px;
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
-  margin-bottom: 3px;
-}
-.analytics-kpi-icon.income {
-  color: #159c78;
-  background: #eaf8f1;
-}
-.analytics-kpi-icon.expense {
-  color: #d98260;
-  background: #fff1e9;
-}
-.analytics-kpi-icon.balance {
-  color: #607fd0;
-  background: #edf1ff;
-}
-.analytics-kpi > span {
-  color: #8995a7;
-  font-size: 11px;
-  font-weight: 600;
-}
-.analytics-kpi strong {
-  font-family: 'Manrope', sans-serif;
-  font-size: clamp(19px, 2vw, 25px);
-  font-weight: 800;
-  overflow-wrap: anywhere;
-}
-.analytics-kpi strong.income-text { color: #159c78; }
-.analytics-kpi strong.expense-text { color: #d98260; }
-.analytics-kpi small {
-  color: #a0aaba;
-  font-size: 10px;
-}
-.analytics-main-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  gap: 17px;
-}
-.analytics-panel {
-  min-width: 0;
-  background: #fff;
-  border: 1px solid #edf0f5;
-  border-radius: 16px;
-  padding: 21px;
-  box-shadow: 0 5px 20px #1b315208;
-}
-.analytics-panel-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 18px;
-}
-.analytics-panel-heading h2 {
-  margin: 0 0 5px;
-  color: #26354c;
-  font-family: 'Manrope', sans-serif;
-  font-size: 15px;
-  font-weight: 800;
-}
-.analytics-panel-heading p {
-  color: #9ba5b4;
-  font-size: 11px;
-  margin: 0;
-}
-.analytics-panel-tag {
-  flex-shrink: 0;
-  color: #159c78;
-  background: #effaf5;
-  border-radius: 6px;
-  padding: 6px 8px;
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: .6px;
-}
-.analytics-donut-layout {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 240px;
-}
-.analytics-donut {
-  position: relative;
-  width: 52%;
-  height: 235px;
-  min-width: 150px;
-}
-.analytics-donut-center {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-.analytics-donut-center small {
-  color: #9ba5b4;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: .7px;
-}
-.analytics-donut-center strong {
-  color: #26354c;
-  font-size: 15px;
-  margin-top: 5px;
-}
-.analytics-legend {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-}
-.analytics-legend-item {
-  display: grid;
-  grid-template-columns: 8px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px 8px;
-}
-.analytics-legend-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.analytics-legend-name {
-  color: #8995a7;
-  font-size: 10px;
-  overflow-wrap: anywhere;
-}
-.analytics-legend-item strong {
-  grid-column: 2;
-  color: #26354c;
-  font-size: 11px;
-}
-.analytics-chart {
-  width: 100%;
-  height: 265px;
-}
-.analytics-line-chart {
-  height: 290px;
-}
-.analytics-empty {
-  min-height: 220px;
-  display: grid;
-  place-items: center;
-  color: #9ba5b4;
-  font-size: 12px;
-  text-align: center;
-}
-.analytics-chart-note {
-  color: #a0aaba;
-  font-size: 10px;
-  line-height: 1.6;
-  margin: 10px 0 0;
-}
-.analytics-state {
-  min-height: 300px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 12px;
-  color: #8995a7;
-  font-size: 13px;
-}
-.analytics-spinner {
-  animation: analytics-spin 1s linear infinite;
-  color: #159c78;
-}
-@keyframes analytics-spin {
-  to { transform: rotate(360deg); }
-}
-@media (max-width: 1000px) {
-  .analytics-main-grid {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 700px) {
-  .analytics-kpi-grid {
-    grid-template-columns: 1fr;
-  }
-  .analytics-header {
-    align-items: flex-start;
-  }
-  .analytics-filter-row {
-    align-items: flex-start;
-  }
-  .analytics-donut-layout {
-    flex-direction: column;
-  }
-  .analytics-donut {
-    width: 100%;
-    max-width: 260px;
-  }
-  .analytics-legend {
-    width: 100%;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-  .analytics-panel {
-    padding: 16px;
-  }
-}
-`;
 
 export default DashboardAnalytics;
