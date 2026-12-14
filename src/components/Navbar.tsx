@@ -2,7 +2,6 @@
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import {
-  Wallet,
   LayoutDashboard,
   Receipt,
   Target,
@@ -13,6 +12,7 @@ import {
   ChevronDown,
   Menu,
   X,
+  Wallet,
   ChartNoAxesCombined,
 } from "lucide-react";
 
