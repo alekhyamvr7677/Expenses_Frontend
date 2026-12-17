@@ -6,18 +6,9 @@ import type {
 } from "../types/account.types";
 
 // Get all accounts
-export const getAccounts = async (): Promise<Account[]> => {
-  try {
-    const response = await api.get<Account[]>("/accounts");
+export const getAccounts = async () => {
+    const response = await api.get("/accounts");
     return response.data;
-  } catch (error: any) {
-    console.error("GET Accounts Error:", {
-      status: error.response?.status,
-      data: error.response?.data,
-      message: error.message,
-    });
-    throw error;
-  }
 };
 
 // Get account by ID
