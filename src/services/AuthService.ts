@@ -4,7 +4,7 @@ import type { AuthRequest, AuthResponse } from "../types/Auth";
 
 export const loginUser = async (data: AuthRequest) => {
   const response = await api.post<AuthResponse>(
-    "/api/auth/login",
+    "/auth/login",
     data
   );
 
