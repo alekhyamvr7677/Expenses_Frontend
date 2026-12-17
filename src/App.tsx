@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import {
   BrowserRouter,
   Navigate,
+  Outlet,
   Route,
   Routes,
   useLocation,
@@ -15,8 +16,8 @@ import DashboardAnalytics from "./pages/DashboardAnalytics";
 import Overview from "./pages/Overview";
 import Accounts from "./pages/Accounts";
 import Transactions from "./pages/Transactions";
-import Login from './components/Login'
-import Register from './components/Register'
+import Login from "./components/Login";
+import Register from "./components/Register";
 
 import {
   createTransaction,
@@ -41,7 +42,7 @@ const pagePaths: Record<string, string> = {
 function ProtectedRoute() {
   const token = localStorage.getItem("token");
 
-  return token ? <AppContent /> : <Navigate to="/login" replace />;
+  return token ? <Outlet /> : <Navigate to="/login" replace />;
 }
 
 function AppContent() {
@@ -53,7 +54,9 @@ function AppContent() {
       (page) => pagePaths[page] === location.pathname
     ) ?? "Overview";
 
-  const isKnownPath = Object.values(pagePaths).includes(location.pathname);
+  const isKnownPath = Object.values(pagePaths).includes(
+    location.pathname
+  );
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [showTransactionModal, setShowTransactionModal] = useState(false);
@@ -68,6 +71,7 @@ function AppContent() {
   const fetchTransactions = async () => {
     try {
       const response = await getTransactions();
+
       setTransactions(Array.isArray(response) ? response : []);
     } catch (error) {
       console.error("Transaction loading error:", error);
@@ -85,6 +89,7 @@ function AppContent() {
 
   const closeTransactionModal = () => {
     if (transactionSaving) return;
+
     setShowTransactionModal(false);
     setSelectedAccount(null);
   };
@@ -97,6 +102,7 @@ function AppContent() {
 
       await createTransaction(payload);
       await fetchTransactions();
+
       setTransactionRefreshKey((previous) => previous + 1);
 
       setShowTransactionModal(false);
