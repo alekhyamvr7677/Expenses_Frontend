@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import {
   BrowserRouter,
   Navigate,
+  Route,
+  Routes,
   useLocation,
   useNavigate,
 } from "react-router-dom";
@@ -12,6 +14,8 @@ import DashboardAnalytics from "./pages/DashboardAnalytics";
 import Overview from "./pages/Overview";
 import Accounts from "./pages/Accounts";
 import Transactions from "./pages/Transactions";
+import Login from './components/Login'
+import Register from './components/Register'
 
 import {
   createTransaction,
@@ -32,6 +36,12 @@ const pagePaths: Record<string, string> = {
   Reports: "/reports",
   Accounts: "/accounts",
 };
+
+function ProtectedRoute() {
+  const token = localStorage.getItem("token");
+
+  return token ? <AppContent /> : <Navigate to="/login" replace />;
+}
 
 function AppContent() {
   const location = useLocation();
@@ -111,7 +121,7 @@ function AppContent() {
           <Overview
             onNavigate={handleNavigate}
             onAddTransaction={handleAddTransaction}
-             transactions={transactions}
+            transactions={transactions}
             transactionRefreshKey={transactionRefreshKey}
           />
         ) : activePage === "Accounts" ? (
@@ -130,12 +140,15 @@ function AppContent() {
                 {activePage.charAt(0)}
               </span>
             </div>
+
             <h1 className="mt-5 text-2xl font-extrabold text-slate-900">
               {activePage}
             </h1>
+
             <p className="mt-2 text-sm text-slate-500">
               This page will be connected next.
             </p>
+
             <button
               type="button"
               onClick={() => handleNavigate("Overview")}
@@ -165,7 +178,14 @@ function AppContent() {
 export default function App() {
   return (
     <BrowserRouter>
-      <AppContent />
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+
+        <Route element={<ProtectedRoute />}>
+          <Route path="/*" element={<AppContent />} />
+        </Route>
+      </Routes>
     </BrowserRouter>
   );
 }
