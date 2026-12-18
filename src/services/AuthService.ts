@@ -18,7 +18,7 @@ export const loginUser = async (data: AuthRequest) => {
 };
 
 export const registerUser = async (data: AuthRequest) => {
-  await api.post("/api/auth/register", data);
+  await api.post("/auth/register", data);
 
   // Automatically log in after successful registration
   return loginUser(data);

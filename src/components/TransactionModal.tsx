@@ -1,6 +1,6 @@
 
 import { useEffect, useState } from "react";
-import { X, Plus, Loader2, CheckCircle2 } from "lucide-react";
+import { X, Plus, Loader2,  } from "lucide-react";
 
 import type { Account } from "../types/account.types";
 import type {

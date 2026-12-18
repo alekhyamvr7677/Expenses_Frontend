@@ -27,6 +27,8 @@ import type { Transaction } from "../types/transaction.types";
 interface OverviewProps {
   onNavigate: (page: string) => void;
   onAddTransaction: (account: Account) => void;
+  transactions: Transaction[];
+  transactionRefreshKey: number;
 }
 
 const formatCurrency = (amount: number, currency = "INR") =>

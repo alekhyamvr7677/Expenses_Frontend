@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from "react";
 import {
   BrowserRouter,
@@ -67,7 +66,10 @@ function AppContent() {
   const handleNavigate = (page: string) => {
     navigate(pagePaths[page] ?? "/");
   };
-
+const handleLogout = () => {
+  localStorage.removeItem("token");
+  navigate("/login", { replace: true });
+};
   const fetchTransactions = async () => {
     try {
       const response = await getTransactions();
@@ -119,7 +121,17 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-[#f5f7fb] font-sans text-slate-800">
-      <Navbar />
+      <div className="sticky top-0 z-50 relative">
+  <Navbar />
+
+  <button
+    type="button"
+    onClick={handleLogout}
+    className="absolute right-6 top-4 z-60 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700"
+  >
+    Logout
+  </button>
+</div>
 
       <main className="mx-auto min-h-[calc(100vh-150px)] w-full max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8">
         {!isKnownPath ? (
